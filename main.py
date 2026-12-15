@@ -39,9 +39,6 @@ def getDiscoverWeeklyTracks():
 
     return DiscoverWeeklyTracks
 
-def get_user_id(sp):
-    return sp.me()["id"]
-
 def refresh_access_token(refresh_token):
     
     payload = {
@@ -60,30 +57,32 @@ def refresh_access_token(refresh_token):
     return response.json().get('access_token')
 
 def get_playlist_track_uris(sp, playlist_id):
+    # GET /playlists/{id}/items (replaces the removed /playlists/{id}/tracks)
     track_uris = set()
     offset = 0
     while True:
-        results = sp.playlist_tracks(playlist_id, offset=offset)
+        results = sp.playlist_items(playlist_id, offset=offset, limit=100, additional_types=('track',))
         items = results.get('items', [])
         if not items:
             break
         for item in items:
-            track = item.get('track')
+            # Spotify renamed the per-entry 'track' key to 'item' (Feb 2026); 'track' is deprecated
+            track = item.get('item') or item.get('track')
             if track and track.get('uri'):
                 track_uris.add(track['uri'])
         offset += len(items)
     return track_uris
 
-def add_tracks_to_playlist(sp, user_info, playlist_id, track_uris):
+def add_tracks_to_playlist(sp, playlist_id, track_uris):
     existing_uris = get_playlist_track_uris(sp, playlist_id)
     new_uris = [uri for uri in track_uris if uri not in existing_uris]
     
     if not new_uris:
         return 0
 
-    # Spotipy limits to 100 tracks per request
+    # POST /playlists/{id}/items (replaces the removed /playlists/{id}/tracks), max 100 URIs per request
     for i in range(0, len(new_uris), 100):
-        sp.user_playlist_add_tracks(user=user_info, playlist_id=playlist_id, tracks=new_uris[i:i+100], position=0)
+        sp._post(f"playlists/{playlist_id}/items", payload={"uris": new_uris[i:i+100], "position": 0})
         
     return len(new_uris)
 
@@ -96,8 +95,6 @@ def main():
     new_access_token = refresh_access_token(f'{REFRESH_ACCESS_TOKEN}')
 
     sp = spotipy.Spotify(auth=new_access_token)
-
-    user_info = get_user_id(sp)
 
     current_date = datetime.now()
     month_year = current_date.strftime("%B %Y")  
@@ -125,8 +122,7 @@ def main():
             break
 
     if not monthly_playlist_exists:
-        new_playlist = sp.user_playlist_create(
-            user=user_info,
+        new_playlist = sp.current_user_playlist_create(
             name=monthly_playlist_name,
             public=True,
             description=f"Auto-generated archive of Discover Weekly tracks for {month_year}"
@@ -148,8 +144,7 @@ def main():
             break
 
     if not yearly_playlist_exists:
-        new_playlist = sp.user_playlist_create(
-            user=user_info,
+        new_playlist = sp.current_user_playlist_create(
             name=yearly_playlist_name,
             public=True,
             description=f"Auto-generated archive of Discover Weekly tracks for {year}"
@@ -159,10 +154,10 @@ def main():
     else:
         logger.info(f"Playlist already exists: {yearly_playlist_name}")
 
-    added_monthly = add_tracks_to_playlist(sp, user_info, monthly_playlist_id, DiscoverWeeklyTracks)
+    added_monthly = add_tracks_to_playlist(sp, monthly_playlist_id, DiscoverWeeklyTracks)
     logger.info(f"Added {added_monthly} new tracks to playlist: {monthly_playlist_name}")     
 
-    added_yearly = add_tracks_to_playlist(sp, user_info, yearly_playlist_id, DiscoverWeeklyTracks)
+    added_yearly = add_tracks_to_playlist(sp, yearly_playlist_id, DiscoverWeeklyTracks)
     logger.info(f"Added {added_yearly} new tracks to playlist: {yearly_playlist_name}")
 
     logger.info('Script Executed Successfully')
